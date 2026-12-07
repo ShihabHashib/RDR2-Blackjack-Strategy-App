@@ -22,191 +22,203 @@ function rankValue(rank) {
   return parseInt(rank, 10);
 }
 
-// Returns an object with total (best total <= 21 or minimum total), usableAce boolean, and isBlackjack (natural)
+// Evaluate a hand using the best blackjack total.
 function evaluateHand(cards) {
   let total = 0;
   let aceCount = 0;
-  cards.forEach((c) => {
-    if (c === "A") aceCount++;
-    total += rankValue(c);
+
+  cards.forEach((card) => {
+    if (card === "A") {
+      aceCount += 1;
+      total += 1; // Count every Ace as 1 first.
+    } else {
+      total += rankValue(card);
+    }
   });
-  // Convert some Aces from 11 to 1 as needed
-  while (total > 21 && aceCount > 0) {
-    total -= 10;
-    aceCount--;
-  }
-  // Usable ace = at least one Ace is counted as 11 in the final total
-  const usableAce =
-    cards.includes("A") && total + 10 <= 21
-      ? true
-      : cards.includes("A") &&
-        total <= 21 &&
-        cards.includes("A") &&
-        cards.length === 2 &&
-        cards.includes("A") &&
-        rankValue(cards.find((c) => c !== "A")) <= 10;
-  // more reliable usableAce check: an Ace contributes 11 if total - (cards.filter(c=>c==='A').length*11) + 11 <=21 but above is fine for our usecases
+
+  // Upgrade one Ace from 1 to 11 when it does not bust.
+  const usableAce = aceCount > 0 && total + 10 <= 21;
+  if (usableAce) total += 10;
+
   const isBlackjack =
     cards.length === 2 &&
-    cards.includes("A") &&
-    cards.some((c) => ["10", "J", "Q", "K"].includes(c));
+    aceCount === 1 &&
+    cards.some((card) => ["10", "J", "Q", "K"].includes(card));
+
   return { total, usableAce, isBlackjack };
 }
 
 function isPair(cards) {
-  return cards.length === 2 && cards[0] === cards[1];
+  return cards.length === 2 && rankValue(cards[0]) === rankValue(cards[1]);
 }
 
-// Decide action for a single hand against dealerUp (single-deck S17 default)
+// Strategy for a 6-deck game: dealer stands on soft 17 (S17),
+// double after split (DAS), and no surrender.
 function decideActionForHand(cards, dealerUp, rules) {
-  if (!dealerUp || cards.length === 0)
-    return { action: "—", reason: "Select hand and dealer card" };
+  if (!dealerUp || cards.length === 0) {
+    return { action: "—", reason: "Select a hand and dealer upcard" };
+  }
 
   const dealerVal = rankValue(dealerUp);
   const { total, usableAce, isBlackjack } = evaluateHand(cards);
 
-  // Natural blackjack — no actions allowed
-  if (isBlackjack)
+  if (isBlackjack) {
     return {
       action: "Blackjack",
-      reason: "Natural Blackjack! (Payout depends on table)",
+      reason: "Natural Blackjack! (Payout depends on the table)",
     };
+  }
 
-  // Pair logic (only on first two cards)
-  if (cards.length === 2 && isPair(cards)) {
-    const rank = cards[0];
-    if (rank === "A" || rank === "8")
-      return { action: "Split", reason: "Always split Aces and 8s" };
-    if (["10", "J", "Q", "K"].includes(rank))
-      return { action: "Stand", reason: "10-value pair -> Stand" };
-    switch (rank) {
-      case "2":
-      case "3":
-        if (dealerVal >= 4 && dealerVal <= 7)
-          return { action: "Split", reason: "2s/3s vs 4-7 -> Split" };
-        return { action: "Hit", reason: "2s/3s vs other -> Hit" };
-      case "4":
-        if (dealerVal >= 5 && dealerVal <= 6)
-          return { action: "Split", reason: "4s vs 5-6 -> Split" };
-        return { action: "Hit", reason: "4s vs other -> Hit" };
-      case "5":
-        return {
-          action: "Double",
-          reason: "5s treated as 10 -> Double when allowed",
-        };
-      case "6":
-        if (dealerVal >= 3 && dealerVal <= 6)
-          return { action: "Split", reason: "6s vs 3-6 -> Split" };
-        return { action: "Hit", reason: "6s vs other -> Hit" };
-      case "7":
-        if (dealerVal >= 2 && dealerVal <= 7)
-          return { action: "Split", reason: "7s vs 2-7 -> Split" };
-        return { action: "Hit", reason: "7s vs other -> Hit" };
-      case "9":
-        if (
-          (dealerVal >= 2 && dealerVal <= 6) ||
-          dealerVal === 8 ||
-          dealerVal === 9
-        )
-          return { action: "Split", reason: "9s split vs 2-6,8,9" };
-        return { action: "Stand", reason: "9s stand vs 7,10,A" };
-      default:
-        return { action: "Hit", reason: "Default pair -> Hit" };
+  // Pair strategy. All ten-value cards (10/J/Q/K) count as a pair.
+  if (isPair(cards)) {
+    const pairValue = rankValue(cards[0]);
+
+    if (pairValue === 11 || pairValue === 8) {
+      return { action: "Split", reason: "Always split A,A and 8,8" };
     }
-  }
 
-  // Soft totals (usableAce true means an Ace is counted as 11)
-  if (usableAce) {
-    // Soft total values: use total computed above
-    switch (total) {
-      case 13: // A2
-      case 14: // A3
-        if (dealerVal >= 5 && dealerVal <= 6)
-          return {
-            action: rules.allowDouble ? "Double" : "Hit",
-            reason: `Soft ${total} vs ${dealerUp} -> ${
-              rules.allowDouble ? "Double" : "Hit"
-            }`,
-          };
-        return { action: "Hit", reason: `Soft ${total} -> Hit` };
-      case 15: // A4
-      case 16: // A5
-        if (dealerVal >= 4 && dealerVal <= 6)
-          return {
-            action: rules.allowDouble ? "Double" : "Hit",
-            reason: `Soft ${total} vs ${dealerUp} -> ${
-              rules.allowDouble ? "Double" : "Hit"
-            }`,
-          };
-        return { action: "Hit", reason: `Soft ${total} -> Hit` };
-      case 17: // A6
-        if (dealerVal >= 3 && dealerVal <= 6)
-          return {
-            action: rules.allowDouble ? "Double" : "Hit",
-            reason: `Soft ${total} vs ${dealerUp} -> ${
-              rules.allowDouble ? "Double" : "Hit"
-            }`,
-          };
-        return { action: "Hit", reason: `Soft ${total} -> Hit` };
-      case 18: // A7
-        if (dealerVal >= 3 && dealerVal <= 6)
-          return {
-            action: rules.allowDouble ? "Double" : "Stand",
-            reason: `Soft 18 vs ${dealerUp} -> ${
-              rules.allowDouble ? "Double" : "Stand"
-            }`,
-          };
-        if (dealerVal === 2 || dealerVal === 7 || dealerVal === 8)
-          return { action: "Stand", reason: `Soft 18 vs ${dealerUp} -> Stand` };
-        return { action: "Hit", reason: `Soft 18 vs ${dealerUp} -> Hit` };
-      case 19:
-      case 20:
-        return { action: "Stand", reason: `Soft ${total} -> Stand` };
-      default:
-        return {
-          action: total >= 19 ? "Stand" : "Hit",
-          reason: `Soft ${total} default`,
-        };
+    if (pairValue === 10) {
+      return { action: "Stand", reason: "Never split 10-value pairs" };
     }
-  }
 
-  // Hard totals
-  if (total <= 8) return { action: "Hit", reason: `Hard ${total} -> Hit` };
-  if (total === 9) {
-    if (dealerVal >= 3 && dealerVal <= 6)
-      return rules.allowDouble
-        ? { action: "Double", reason: `Hard 9 vs ${dealerUp} -> Double` }
-        : { action: "Hit", reason: `Hard 9 -> Hit` };
-    return { action: "Hit", reason: `Hard 9 -> Hit` };
-  }
-  if (total === 10) {
-    if (dealerVal >= 2 && dealerVal <= 9)
-      return rules.allowDouble
-        ? { action: "Double", reason: `Hard 10 vs ${dealerUp} -> Double` }
-        : { action: "Hit", reason: `Hard 10 -> Hit` };
-    return { action: "Hit", reason: `Hard 10 -> Hit` };
-  }
-  if (total === 11) {
-    if (dealerVal >= 2 && dealerVal <= (rules.dealerHitsSoft17 ? 10 : 10))
-      return rules.allowDouble
-        ? { action: "Double", reason: `Hard 11 vs ${dealerUp} -> Double` }
-        : { action: "Hit", reason: `Hard 11 -> Hit` };
-    return { action: "Hit", reason: `Hard 11 -> Hit` };
-  }
-  if (total === 12) {
-    if (dealerVal >= 4 && dealerVal <= 6)
-      return { action: "Stand", reason: `Hard 12 vs ${dealerUp} -> Stand` };
-    return { action: "Hit", reason: `Hard 12 -> Hit` };
-  }
-  if (total >= 13 && total <= 16) {
-    if (dealerVal >= 2 && dealerVal <= 6)
+    if (pairValue === 5) {
       return {
-        action: "Stand",
-        reason: `Hard ${total} vs ${dealerUp} -> Stand`,
+        action: rules.allowDouble && dealerVal <= 9
+          ? "Double"
+          : "Hit",
+        reason: "Never split 5,5; play as hard 10",
       };
+    }
+
+    if (pairValue === 2 || pairValue === 3) {
+      if (dealerVal >= 2 && dealerVal <= 7) {
+        return { action: "Split", reason: "Split 2,2/3,3 vs dealer 2–7" };
+      }
+      return { action: "Hit", reason: "Do not split 2,2/3,3 vs 8–A" };
+    }
+
+    if (pairValue === 4) {
+      return { action: "Hit", reason: "Do not split 4,4" };
+    }
+
+    if (pairValue === 6) {
+      if (dealerVal >= 2 && dealerVal <= 6) {
+        return { action: "Split", reason: "Split 6,6 vs dealer 2–6" };
+      }
+      return { action: "Hit", reason: "Hit 6,6 vs dealer 7–A" };
+    }
+
+    if (pairValue === 7) {
+      if (dealerVal >= 2 && dealerVal <= 7) {
+        return { action: "Split", reason: "Split 7,7 vs dealer 2–7" };
+      }
+      return { action: "Hit", reason: "Hit 7,7 vs dealer 8–A" };
+    }
+
+    if (pairValue === 9) {
+      if (
+        (dealerVal >= 2 && dealerVal <= 6) ||
+        dealerVal === 8 ||
+        dealerVal === 9
+      ) {
+        return { action: "Split", reason: "Split 9,9 vs 2–6 and 8–9" };
+      }
+      return { action: "Stand", reason: "Stand 9,9 vs 7, 10, or A" };
+    }
+  }
+
+  // Soft totals: an Ace is currently counted as 11.
+  if (usableAce) {
+    const doubleOr = (fallback) =>
+      rules.allowDouble ? "Double" : fallback;
+
+    if (total <= 17) {
+      if ((total === 13 || total === 14) && dealerVal >= 5 && dealerVal <= 6) {
+        return {
+          action: doubleOr("Hit"),
+          reason: `Soft ${total} vs dealer 5–6 -> Double, otherwise Hit`,
+        };
+      }
+
+      if ((total === 15 || total === 16) && dealerVal >= 4 && dealerVal <= 6) {
+        return {
+          action: doubleOr("Hit"),
+          reason: `Soft ${total} vs dealer 4–6 -> Double, otherwise Hit`,
+        };
+      }
+
+      if (total === 17 && dealerVal >= 3 && dealerVal <= 6) {
+        return {
+          action: doubleOr("Hit"),
+          reason: "Soft 17 vs dealer 3–6 -> Double, otherwise Hit",
+        };
+      }
+
+      return {
+        action: "Hit",
+        reason: `Soft ${total} (17 or less) -> Never Stand`,
+      };
+    }
+
+    if (total === 18) {
+      if (dealerVal >= 3 && dealerVal <= 6) {
+        return {
+          action: doubleOr("Stand"),
+          reason: "Soft 18 vs dealer 3–6 -> Double, otherwise Stand",
+        };
+      }
+      if (dealerVal === 2 || dealerVal === 7 || dealerVal === 8) {
+        return { action: "Stand", reason: "Soft 18 vs dealer 2, 7, or 8 -> Stand" };
+      }
+      return { action: "Hit", reason: "Soft 18 vs dealer 9–A -> Hit" };
+    }
+
+    return { action: "Stand", reason: `Soft ${total} -> Stand` };
+  }
+
+  // Hard totals: no Ace is being counted as 11.
+  if (total <= 8) {
     return { action: "Hit", reason: `Hard ${total} -> Hit` };
   }
-  if (total >= 17) return { action: "Stand", reason: `Hard ${total} -> Stand` };
+
+  if (total === 9) {
+    if (dealerVal >= 3 && dealerVal <= 6 && rules.allowDouble) {
+      return { action: "Double", reason: "Hard 9 vs dealer 3–6 -> Double" };
+    }
+    return { action: "Hit", reason: "Hard 9 -> Hit" };
+  }
+
+  if (total === 10) {
+    if (dealerVal <= 9 && rules.allowDouble) {
+      return { action: "Double", reason: "Hard 10 vs dealer 2–9 -> Double" };
+    }
+    return { action: "Hit", reason: "Hard 10 vs dealer 10 or A -> Hit" };
+  }
+
+  if (total === 11) {
+    if (dealerVal !== 11 && rules.allowDouble) {
+      return { action: "Double", reason: "Hard 11 -> Double unless dealer shows A" };
+    }
+    return { action: "Hit", reason: "Hard 11 vs dealer A (or doubling unavailable) -> Hit" };
+  }
+
+  if (total === 12) {
+    if (dealerVal >= 4 && dealerVal <= 6) {
+      return { action: "Stand", reason: "Hard 12 vs dealer 4–6 -> Stand" };
+    }
+    return { action: "Hit", reason: "Hard 12 vs dealer 2–3 or 7–A -> Hit" };
+  }
+
+  if (total >= 13 && total <= 16) {
+    if (dealerVal >= 2 && dealerVal <= 6) {
+      return { action: "Stand", reason: `Hard ${total} vs dealer 2–6 -> Stand` };
+    }
+    return { action: "Hit", reason: `Hard ${total} vs dealer 7–A -> Hit` };
+  }
+
+  if (total >= 17) {
+    return { action: "Stand", reason: `Hard ${total} -> Stand` };
+  }
 
   return { action: "—", reason: "No rule matched" };
 }
@@ -261,7 +273,7 @@ export default function App() {
       const clone = prev.map((h) => [...h]);
       const active = clone[activeHandIndex];
       if (active.length !== 2) return clone; // can only split on 2-card hands
-      if (active[0] === active[1] && (clone.length < 4 || rules.allowResplit)) {
+      if (rankValue(active[0]) === rankValue(active[1]) && (clone.length < 4 || rules.allowResplit)) {
         const newHand = [active[1]]; // keep one card in new hand
         clone[activeHandIndex] = [active[0]]; // keep the first card in current hand
         // insert the new hand right after active
@@ -292,8 +304,7 @@ export default function App() {
           RDR2 Blackjack Companion
         </h1>
         <p className="text-sm text-gray-300 text-center mb-4">
-          Single-deck strategy (configurable). Supports splits, split-aces
-          rules, and per-hand advice.
+          6-deck basic strategy: dealer stands on soft 17 (S17), double after split (DAS), no surrender.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -323,7 +334,7 @@ export default function App() {
                 {hands.map((hand, idx) => (
                   <div
                     key={`hand-${idx}`}
-                    className={`min-w-[180px] p-3 rounded-xl ${
+                    className={`min-w-[280px] p-3 rounded-xl ${
                       idx === activeHandIndex ? "bg-gray-800" : "bg-gray-700/60"
                     }`}
                   >
@@ -418,55 +429,12 @@ export default function App() {
 
           <div>
             <div className="bg-gray-800 p-4 rounded-lg mb-4">
-              <h3 className="font-semibold mb-2">Rules</h3>
-              <div className="text-sm mb-2">
-                Dealer on soft 17: {rules.dealerHitsSoft17 ? "H17" : "S17"}
-              </div>
-              <div className="flex gap-2 mb-2">
-                <label className="text-xs">
-                  <input
-                    type="checkbox"
-                    checked={rules.dealerHitsSoft17}
-                    onChange={(e) =>
-                      setRules({ ...rules, dealerHitsSoft17: e.target.checked })
-                    }
-                  />{" "}
-                  Dealer hits soft 17 (H17)
-                </label>
-              </div>
-              <div className="text-sm mb-2">
-                Double After Split: {rules.allowDAS ? "Yes" : "No"}
-              </div>
-              <div className="flex gap-2 mb-2">
-                <label className="text-xs">
-                  <input
-                    type="checkbox"
-                    checked={rules.allowDAS}
-                    onChange={(e) =>
-                      setRules({ ...rules, allowDAS: e.target.checked })
-                    }
-                  />{" "}
-                  Allow DAS
-                </label>
-              </div>
-              <div className="text-sm mb-2">
-                Split Aces draw one card only:{" "}
-                {rules.splitAcesOnlyOneCard ? "Yes" : "No"}
-              </div>
-              <div className="flex gap-2 mb-2">
-                <label className="text-xs">
-                  <input
-                    type="checkbox"
-                    checked={rules.splitAcesOnlyOneCard}
-                    onChange={(e) =>
-                      setRules({
-                        ...rules,
-                        splitAcesOnlyOneCard: e.target.checked,
-                      })
-                    }
-                  />{" "}
-                  Split Aces -> one card
-                </label>
+              <h3 className="font-semibold mb-2">Table Rules</h3>
+              <div className="text-sm space-y-2">
+                <div>Decks: 6</div>
+                <div>Dealer stands on soft 17 (S17)</div>
+                <div>Double after split (DAS): Yes</div>
+                <div>Surrender: Not allowed</div>
               </div>
 
               <div className="text-xs text-gray-400 mt-3">
@@ -492,8 +460,7 @@ export default function App() {
         </div>
 
         <div className="mt-6 text-xs text-gray-400 text-center">
-          This app implements canonical single-deck basic strategy and adds
-          common table rule toggles. It is intended as a companion for RDR2
+          This app uses 6-deck basic strategy: dealer stands on soft 17 (S17), double after split (DAS), no surrender. It is intended as a companion for RDR2
           story-mode play.
         </div>
       </div>
